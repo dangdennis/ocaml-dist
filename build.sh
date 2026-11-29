@@ -1,64 +1,87 @@
 #!/usr/bin/env bash
-# Builds the OCaml toolchain at /opt/ocaml and packs it into dist/.
-# Run as root on the OS the tarball is for (Ubuntu 24.04, x86_64). The tarball only works
-# when it is extracted to the same path, /opt/ocaml.
+# Builds the toolchain for this machine's platform and packs it into dist/:
+#   ocaml-<version>-r<revision>-<platform>.tar.gz         OCaml, dune and ocamlfind
+#   ocaml-tools-<version>-r<revision>-<platform>.tar.gz   the files the editor tools add
+# Both unpack to ocaml-<version>/ and work from any directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=versions.env
 source "$ROOT/versions.env"
+# shellcheck source=scripts/platform.sh
+source "$ROOT/scripts/platform.sh"
 
-PREFIX=/opt/ocaml
-NAME="ocaml-$OCAML_VERSION-r$REVISION-linux-x86_64"
-export OPAMROOT="$PREFIX/opam" OPAMROOTISOK=1 OPAMYES=1 OPAMSWITCH=default
+# The same build directory on every run, because some files record the path.
+BUILD=/tmp/ocaml-dist-build
+PREFIX="$BUILD/opam/default"
+TOP="ocaml-$OCAML_VERSION"
+CORE="ocaml-$OCAML_VERSION-r$REVISION-$PLATFORM"
+TOOLS="ocaml-tools-$OCAML_VERSION-r$REVISION-$PLATFORM"
+export OPAMROOT="$BUILD/opam" OPAMROOTISOK=1 OPAMYES=1 OPAMSWITCH=default
+# Binaries built on a new macOS also run on this version and later.
+export MACOSX_DEPLOYMENT_TARGET=13.0
 
-if [ -e "$PREFIX" ]; then
-  echo "error: $PREFIX already exists; remove it before building" >&2
-  exit 1
-fi
+rm -rf "$BUILD" "$ROOT/dist"
+mkdir -p "$BUILD" "$ROOT/dist"
 
-tmp="$(mktemp -d)"
-opam_bin="$tmp/opam-$OPAM_VERSION-x86_64-linux"
-curl -fsSL "https://github.com/ocaml/opam/releases/download/$OPAM_VERSION/opam-$OPAM_VERSION-x86_64-linux" \
-  -o "$opam_bin"
-echo "$OPAM_SHA256  $opam_bin" | sha256sum -c -
-chmod +x "$opam_bin"
+case "$PLATFORM" in
+  linux-x86_64) opam_asset="opam-$OPAM_VERSION-x86_64-linux" ;;
+  linux-arm64) opam_asset="opam-$OPAM_VERSION-arm64-linux" ;;
+  macos-arm64) opam_asset="opam-$OPAM_VERSION-arm64-macos" ;;
+esac
+opam="$BUILD/opam-bin"
+curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/$OPAM_VERSION/$opam_asset" -o "$opam"
+opam_sha256="OPAM_SHA256_${PLATFORM//-/_}"
+sha256_check "${!opam_sha256}" "$opam"
+chmod +x "$opam"
 
 # The package index is one pinned commit, so the same versions.env resolves to the same
 # packages on every build. opam checks each source archive against the hash in that index.
-curl -fsSL "https://github.com/ocaml/opam-repository/archive/$OPAM_REPOSITORY_COMMIT.tar.gz" \
-  -o "$tmp/opam-repository.tar.gz"
-tar -C "$tmp" -xzf "$tmp/opam-repository.tar.gz"
-"$opam_bin" init --bare --disable-sandboxing --no-setup default \
-  "$tmp/opam-repository-$OPAM_REPOSITORY_COMMIT"
-"$opam_bin" option --global 'archive-mirrors+="https://opam.ocaml.org/cache"'
-"$opam_bin" switch create default "ocaml-base-compiler.$OCAML_VERSION"
+curl -fsSL --retry 3 "https://github.com/ocaml/opam-repository/archive/$OPAM_REPOSITORY_COMMIT.tar.gz" \
+  -o "$BUILD/opam-repository.tar.gz"
+tar -C "$BUILD" -xzf "$BUILD/opam-repository.tar.gz"
+"$opam" init --bare --disable-sandboxing --no-setup default \
+  "$BUILD/opam-repository-$OPAM_REPOSITORY_COMMIT"
+"$opam" option --global 'archive-mirrors+="https://opam.ocaml.org/cache"'
+
+# Without zstd compression, so the compiler links to no library outside the C library.
+"$opam" switch create default \
+  --packages="ocaml-variants.$OCAML_VERSION+options,ocaml-option-no-compression"
 # shellcheck disable=SC2086
-"$opam_bin" install $PACKAGES
-"$opam_bin" clean --all-switches --download-cache --logs --switch-cleanup
+"$opam" install $CORE_PACKAGES
 
-# opam itself ships in the tarball, so `opam install <library>` works after extraction.
-mkdir -p "$PREFIX/bin"
-install -m 755 "$opam_bin" "$PREFIX/bin/opam"
-
-# Sourced by shells, and read by the launchers that install.sh writes.
 cat >"$PREFIX/env.sh" <<'ENV'
-export OPAMROOT=/opt/ocaml/opam OPAMROOTISOK=1 OPAMSWITCH=default
+# Source this file from bash or zsh to put the toolchain on PATH:  . <directory>/env.sh
+_ocaml_dist="$(cd "$(dirname "${BASH_SOURCE[0]:-${(%):-%x}}")" && pwd)"
+export OCAMLFIND_CONF="$_ocaml_dist/lib/findlib.conf"
 case ":$PATH:" in
-  *:/opt/ocaml/opam/default/bin:*) ;;
-  *) export PATH="/opt/ocaml/opam/default/bin:/opt/ocaml/bin:$PATH" ;;
+  *":$_ocaml_dist/bin:"*) ;;
+  *) export PATH="$_ocaml_dist/bin:$PATH" ;;
 esac
+unset _ocaml_dist
 ENV
 
-cp "$ROOT/versions.env" "$PREFIX/versions.env"
+epoch="$(git -C "$ROOT" log -1 --format=%ct)"
+python3 "$ROOT/scripts/pack.py" manifest "$PREFIX" >"$BUILD/core.json"
+python3 "$ROOT/scripts/pack.py" tar "$PREFIX" "$TOP" "$ROOT/dist/$CORE.tar.gz" "$epoch"
+"$opam" list --installed --columns=name,version --short >"$ROOT/dist/$CORE.packages.txt"
 
-"$opam_bin" list --installed --columns=name,version --short >"$PREFIX/packages.txt"
+# shellcheck disable=SC2086
+"$opam" install $TOOLS_PACKAGES
 
-# A tarball without the build time, the file order of the disk or the builder's user in it.
-epoch="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)"
-mkdir -p "$ROOT/dist"
-tar -C / --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -cf - opt/ocaml |
-  gzip -6 -n >"$ROOT/dist/$NAME.tar.gz"
-(cd "$ROOT/dist" && sha256sum "$NAME.tar.gz" >"$NAME.tar.gz.sha256")
-cp "$PREFIX/packages.txt" "$ROOT/dist/$NAME.packages.txt"
-ls -lh "$ROOT/dist"
+# utop reads the standard library from the path of the build directory. A launcher gives it
+# the path of the directory that it runs from.
+for tool in utop utop-full; do
+  mv "$PREFIX/bin/$tool" "$PREFIX/bin/$tool.bin"
+  cat >"$PREFIX/bin/$tool" <<LAUNCHER
+#!/bin/sh
+root="\$(cd "\$(dirname "\$0")/.." && pwd)"
+OCAMLLIB="\$root/lib/ocaml" OCAMLFIND_CONF="\$root/lib/findlib.conf" exec "\$root/bin/$tool.bin" "\$@"
+LAUNCHER
+  chmod +x "$PREFIX/bin/$tool"
+done
+
+python3 "$ROOT/scripts/pack.py" tar "$PREFIX" "$TOP" "$ROOT/dist/$TOOLS.tar.gz" "$epoch" "$BUILD/core.json"
+"$opam" list --installed --columns=name,version --short >"$ROOT/dist/$TOOLS.packages.txt"
+
+ls -l "$ROOT/dist"
