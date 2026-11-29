@@ -1,0 +1,85 @@
+name: release
+
+# Builds the toolchain that versions.env names, checks it in a clean container, and
+# publishes it as the release ocaml-<version>-r<revision>.
+on:
+  push:
+    branches: [main]
+    paths:
+      - versions.env
+      - build.sh
+      - install.sh
+      - verify.sh
+      - .github/workflows/release.yml
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            unzip bzip2 xz-utils m4 patch rsync pkg-config
+      - uses: actions/checkout@v4
+      - name: Build the toolchain
+        run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
+  # A clean container with only a C compiler, like the machines that install the tarball.
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install a C compiler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc libc6-dev make ca-certificates curl
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Install the tarball and check it
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          ./install.sh --file dist/*.tar.gz
+          ./verify.sh
+
+  release:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source versions.env
+          tag="ocaml-$OCAML_VERSION-r$REVISION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag exists already. Bump REVISION in versions.env to publish a new one."
+            exit 0
+          fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" --notes \
+            "OCaml $OCAML_VERSION for Ubuntu 24.04 x86_64, extracted to /opt/ocaml. opam $OPAM_VERSION. Packages: $PACKAGES"
