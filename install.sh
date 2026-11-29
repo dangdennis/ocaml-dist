@@ -1,24 +1,52 @@
 #!/usr/bin/env bash
-# Installs a toolchain for this machine's platform.
-#
-#   install.sh [options] <tag>                    download a release, for example ocaml-5.5.2-r3
-#   install.sh [options] --file <tarball> ...     unpack local tarballs, without a check
-#
-#   --tools         also install the editor tools (ocamllsp, ocamlformat, utop, odoc)
-#   --prefix <dir>  where to unpack (default: ~/.local/share/ocaml-dist)
-#   --link <dir>    write a launcher for each tool into <dir>, for example ~/.local/bin
-#
-# A download is checked before it is unpacked. Give the hashes that you trust in
-# OCAML_DIST_SHA256 and, with --tools, OCAML_DIST_TOOLS_SHA256. Without them, the GitHub CLI
-# must be installed, and each file is checked against its signed build attestation.
-# A C compiler (gcc or clang) must be on the machine, because ocamlopt links with it.
+# Installs a toolchain for this machine's platform. The script needs no other file, so it
+# also runs straight from a download:  curl -fsSL <url of this file> | bash -s -- --tools latest
 set -euo pipefail
 
 REPO=dangdennis/ocaml-dist
 WORKFLOW="$REPO/.github/workflows/release.yml"
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/platform.sh
-source "$ROOT/scripts/platform.sh"
+
+usage() {
+  cat >&2 <<'USAGE'
+install.sh [options] <tag>                  download a release, for example ocaml-5.5.2-r3
+install.sh [options] latest                 download the latest release
+install.sh [options] --file <tarball> ...   unpack local tarballs, without a check
+
+  --tools         also install the editor tools (ocamllsp, ocamlformat, utop, odoc)
+  --prefix <dir>  where to unpack (default: ~/.local/share/ocaml-dist)
+  --link <dir>    write a launcher for each tool into <dir>, for example ~/.local/bin
+
+A download is checked before it is unpacked. Give the hashes that you trust in
+OCAML_DIST_SHA256 and, with --tools, OCAML_DIST_TOOLS_SHA256. Without them, the GitHub CLI
+must be installed, and each file is checked against its signed build attestation.
+A C compiler (gcc or clang) must be on the machine, because ocamlopt links with it.
+USAGE
+  exit 2
+}
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) PLATFORM=linux-x86_64 ;;
+  Linux-aarch64 | Linux-arm64) PLATFORM=linux-arm64 ;;
+  Darwin-arm64) PLATFORM=macos-arm64 ;;
+  *)
+    echo "error: no toolchain for $(uname -s) on $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+# sha256_check <expected> <file>. macOS has shasum and no sha256sum.
+sha256_check() {
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$2" | cut -d' ' -f1)"
+  else
+    actual="$(shasum -a 256 "$2" | cut -d' ' -f1)"
+  fi
+  if [ "$actual" != "$1" ]; then
+    echo "error: SHA-256 of $2 is $actual, expected $1" >&2
+    exit 1
+  fi
+}
 
 prefix="$HOME/.local/share/ocaml-dist"
 link=""
@@ -37,8 +65,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$tag" ] && [ ${#tarballs[@]} -eq 0 ]; then
-  sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
-  exit 2
+  usage
+fi
+if [ "$tag" = latest ]; then
+  # github.com/<repo>/releases/latest redirects to the page of the latest release.
+  tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")"
+  tag="${tag##*/}"
+  echo "latest release: $tag"
 fi
 
 # fetch <asset> <expected SHA-256 or empty>

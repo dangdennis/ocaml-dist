@@ -25,21 +25,37 @@ Both unpack to one directory, `ocaml-<version>/`, which works from any path. The
 
 A C compiler (gcc or clang) must be on the machine, because `ocamlopt` links with it. On macOS, `xcode-select --install` provides one.
 
-With the [GitHub CLI](https://cli.github.com/), which checks each download against its signed build attestation:
+One line installs the latest release, with the editor tools:
 
 ```bash
-git clone https://github.com/dangdennis/ocaml-dist
-ocaml-dist/install.sh --tools ocaml-5.5.2-r3
+curl -fsSL https://raw.githubusercontent.com/dangdennis/ocaml-dist/main/install.sh | bash -s -- --tools latest
+```
+
+Then put it on `PATH` in the current bash or zsh, and add the same line to your shell profile to keep it:
+
+```bash
 . ~/.local/share/ocaml-dist/ocaml-5.5.2/env.sh
 ```
 
-`env.sh` puts the toolchain on `PATH` in the current bash or zsh; add that line to your shell profile to keep it. `install.sh --link ~/.local/bin` writes a launcher for each tool into a directory instead, and `--prefix <dir>` unpacks somewhere else.
+The script needs the [GitHub CLI](https://cli.github.com/), signed in: it checks each download against its signed build attestation before it unpacks anything. It runs the `install.sh` of `main`, so read that file first if you want to know what the line does.
 
-Without the GitHub CLI, give the hashes yourself, from a place that you trust:
+Options go after `--`:
+
+| Option | Effect |
+| --- | --- |
+| `latest`, or a tag such as `ocaml-5.5.2-r3` | which release to install |
+| `--tools` | also install ocaml-lsp-server, ocamlformat, utop and odoc |
+| `--prefix <dir>` | unpack somewhere other than `~/.local/share/ocaml-dist` |
+| `--link <dir>` | write a launcher for each tool into `<dir>`, for example `~/.local/bin`, so no `env.sh` is needed |
+
+Without the GitHub CLI, name a release and give its hashes yourself, from a place that you trust. This is the form for CI and container setup scripts:
 
 ```bash
-OCAML_DIST_SHA256=<hash> OCAML_DIST_TOOLS_SHA256=<hash> ocaml-dist/install.sh --tools ocaml-5.5.2-r3
+curl -fsSL https://raw.githubusercontent.com/dangdennis/ocaml-dist/main/install.sh |
+  OCAML_DIST_SHA256=<hash> OCAML_DIST_TOOLS_SHA256=<hash> bash -s -- --tools ocaml-5.5.2-r3
 ```
+
+From a clone of this repository, `./install.sh` takes the same options.
 
 By hand, the steps are a download, a check and an extract:
 
@@ -115,8 +131,8 @@ To move to a newer package index, set `OPAM_REPOSITORY_COMMIT` to a newer commit
 | `versions.env` | the versions of OCaml, opam and each package, and the release revision |
 | `build.sh` | builds the toolchain for this machine's platform and packs both tarballs into `dist/` |
 | `scripts/pack.py` | writes a tarball that depends only on the files in it, not on the time or the builder |
-| `scripts/platform.sh` | detects the platform and checks SHA-256 hashes |
-| `install.sh` | downloads a release, checks it, unpacks it and writes the launchers |
+| `scripts/platform.sh` | detects the platform and checks SHA-256 hashes, for `build.sh` |
+| `install.sh` | downloads a release, checks it, unpacks it and writes the launchers; it needs no other file |
 | `verify.sh` | builds, runs and tests a small dune project with the installed toolchain |
 
 ## Security
