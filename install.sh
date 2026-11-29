@@ -1,31 +1,28 @@
 #!/usr/bin/env bash
 # Installs a published toolchain to /opt/ocaml and puts its tools on PATH.
-#   install.sh                      the release that versions.env names
-#   install.sh <tag>                a given release, for example ocaml-5.5.2-r1
-#   install.sh --file <tarball>     a local tarball, without a download
+#   install.sh <tag> <sha256>       a release, for example ocaml-5.5.2-r2, checked against
+#                                   the SHA-256 that you give
+#   install.sh --file <tarball>     a local tarball, without a download or a check
+# Take the SHA-256 from a place you trust, not from the release you download: the README
+# shows how to check a release against its build attestation.
 # Run as root on Ubuntu 24.04, x86_64. A C compiler (gcc) must be present for ocamlopt to link.
 set -euo pipefail
 
 REPO=dangdennis/ocaml-dist
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ "${1:-}" = "--file" ]; then
+if [ "${1:-}" = "--file" ] && [ -n "${2:-}" ]; then
   tarball="$2"
-else
-  if [ -n "${1:-}" ]; then
-    tag="$1"
-  else
-    # shellcheck source=versions.env
-    source "$ROOT/versions.env"
-    tag="ocaml-$OCAML_VERSION-r$REVISION"
-  fi
+elif [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
+  tag="$1"
+  sha256="$2"
   tmp="$(mktemp -d)"
-  asset="$tag-linux-x86_64.tar.gz"
-  base="https://github.com/$REPO/releases/download/$tag"
-  curl -fsSL "$base/$asset" -o "$tmp/$asset"
-  curl -fsSL "$base/$asset.sha256" -o "$tmp/$asset.sha256"
-  (cd "$tmp" && sha256sum -c "$asset.sha256")
-  tarball="$tmp/$asset"
+  tarball="$tmp/$tag-linux-x86_64.tar.gz"
+  curl -fsSL --retry 3 "https://github.com/$REPO/releases/download/$tag/$tag-linux-x86_64.tar.gz" \
+    -o "$tarball"
+  echo "$sha256  $tarball" | sha256sum -c -
+else
+  echo "usage: install.sh <tag> <sha256> | install.sh --file <tarball>" >&2
+  exit 2
 fi
 
 rm -rf /opt/ocaml

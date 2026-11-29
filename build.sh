@@ -18,12 +18,17 @@ if [ -e "$PREFIX" ]; then
 fi
 
 tmp="$(mktemp -d)"
-curl -fsSL https://opam.ocaml.org/install.sh -o "$tmp/install.sh"
-(cd "$tmp" && sh install.sh --download-only --version "$OPAM_VERSION")
-
 opam_bin="$tmp/opam-$OPAM_VERSION-x86_64-linux"
+curl -fsSL "https://github.com/ocaml/opam/releases/download/$OPAM_VERSION/opam-$OPAM_VERSION-x86_64-linux" \
+  -o "$opam_bin"
+echo "$OPAM_SHA256  $opam_bin" | sha256sum -c -
 chmod +x "$opam_bin"
-"$opam_bin" init --bare --disable-sandboxing --no-setup
+
+# The package index is one pinned commit, so the same versions.env resolves to the same
+# packages on every build. opam checks each source archive against the hash in that index.
+"$opam_bin" init --bare --disable-sandboxing --no-setup default \
+  "https://github.com/ocaml/opam-repository/archive/$OPAM_REPOSITORY_COMMIT.tar.gz"
+"$opam_bin" option --global 'archive-mirrors+="https://opam.ocaml.org/cache"'
 "$opam_bin" switch create default "ocaml-base-compiler.$OCAML_VERSION"
 # shellcheck disable=SC2086
 "$opam_bin" install $PACKAGES
@@ -44,7 +49,13 @@ ENV
 
 cp "$ROOT/versions.env" "$PREFIX/versions.env"
 
+"$opam_bin" list --installed --columns=name,version --short >"$PREFIX/packages.txt"
+
+# A tarball without the build time, the file order of the disk or the builder's user in it.
+epoch="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)"
 mkdir -p "$ROOT/dist"
-tar -C / -cf - opt/ocaml | gzip -6 >"$ROOT/dist/$NAME.tar.gz"
+tar -C / --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -cf - opt/ocaml |
+  gzip -6 -n >"$ROOT/dist/$NAME.tar.gz"
 (cd "$ROOT/dist" && sha256sum "$NAME.tar.gz" >"$NAME.tar.gz.sha256")
+cp "$PREFIX/packages.txt" "$ROOT/dist/$NAME.packages.txt"
 ls -lh "$ROOT/dist"

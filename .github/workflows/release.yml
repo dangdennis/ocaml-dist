@@ -1,7 +1,10 @@
 name: release
 
 # Builds the toolchain that versions.env names, checks it in a clean container, and
-# publishes it as the release ocaml-<version>-r<revision>.
+# publishes it as the release ocaml-<version>-r<revision> with a signed build attestation.
+#
+# Every action is pinned to a commit and the container to an image digest, so a moved tag
+# cannot change what runs here. Only the last job can write to the repository or sign.
 on:
   push:
     branches: [main]
@@ -16,22 +19,35 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
+  # Runs the build scripts of every opam package, so it gets no token that can write.
   build:
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container: ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
       - name: Install build tools
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
             unzip bzip2 xz-utils m4 patch rsync pkg-config
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build the toolchain
-        run: ./build.sh
-      - uses: actions/upload-artifact@v4
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./build.sh
+      - name: Record the hash of the tarball
+        id: hash
+        run: echo "sha256=$(sha256sum dist/*.tar.gz | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -42,44 +58,77 @@ jobs:
   verify:
     needs: build
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container: ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
     steps:
       - name: Install a C compiler
         run: |
           apt-get update
           apt-get install -y --no-install-recommends gcc libc6-dev make ca-certificates curl
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
       - name: Install the tarball and check it
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          (cd dist && sha256sum -c ./*.sha256)
+          echo "$SHA256  $(ls dist/*.tar.gz)" | sha256sum -c -
           ./install.sh --file dist/*.tar.gz
           ./verify.sh
 
   release:
-    needs: verify
+    needs: [build, verify]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - name: Publish the release
+      - name: Check the tarball against the hash from the build job
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
+          echo "$SHA256  $(ls dist/*.tar.gz)" | sha256sum -c -
           source versions.env
           tag="ocaml-$OCAML_VERSION-r$REVISION"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag exists already. Bump REVISION in versions.env to publish a new one."
-            exit 0
+            echo "exists=true" >>"$GITHUB_OUTPUT"
           fi
-          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" --notes \
-            "OCaml $OCAML_VERSION for Ubuntu 24.04 x86_64, extracted to /opt/ocaml. opam $OPAM_VERSION. Packages: $PACKAGES"
+      # Signs a statement that this workflow, at this commit, built the file with this hash.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.release.outputs.exists != 'true'
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Publish the release
+        if: steps.release.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          source versions.env
+          {
+            echo "OCaml $OCAML_VERSION for Ubuntu 24.04 x86_64, extracted to /opt/ocaml."
+            echo
+            echo "SHA-256 of $TAG-linux-x86_64.tar.gz: \`$SHA256\`"
+            echo
+            echo "Check it: \`gh attestation verify $TAG-linux-x86_64.tar.gz --repo $GITHUB_REPOSITORY\`"
+            echo
+            echo "opam $OPAM_VERSION, opam-repository at $OPAM_REPOSITORY_COMMIT. Packages: $PACKAGES"
+          } >notes.md
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
