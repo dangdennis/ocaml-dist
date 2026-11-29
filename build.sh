@@ -26,8 +26,11 @@ chmod +x "$opam_bin"
 
 # The package index is one pinned commit, so the same versions.env resolves to the same
 # packages on every build. opam checks each source archive against the hash in that index.
+curl -fsSL "https://github.com/ocaml/opam-repository/archive/$OPAM_REPOSITORY_COMMIT.tar.gz" \
+  -o "$tmp/opam-repository.tar.gz"
+tar -C "$tmp" -xzf "$tmp/opam-repository.tar.gz"
 "$opam_bin" init --bare --disable-sandboxing --no-setup default \
-  "https://github.com/ocaml/opam-repository/archive/$OPAM_REPOSITORY_COMMIT.tar.gz"
+  "$tmp/opam-repository-$OPAM_REPOSITORY_COMMIT"
 "$opam_bin" option --global 'archive-mirrors+="https://opam.ocaml.org/cache"'
 "$opam_bin" switch create default "ocaml-base-compiler.$OCAML_VERSION"
 # shellcheck disable=SC2086

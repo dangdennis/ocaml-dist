@@ -64,6 +64,8 @@ The toolchain is a normal opam switch:
 opam install base alcotest
 ```
 
+The switch keeps the pinned package index that it was built from, and `opam update` does nothing. For newer packages, run `opam repository set-url default https://opam.ocaml.org` first.
+
 To have a library in every install, add it to `PACKAGES` in `versions.env` and publish a new release.
 
 ## Publish a new release
