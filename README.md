@@ -78,7 +78,7 @@ A SHA-256 proves something only when it comes from a place that the publisher of
 ### How a release is made
 
 - The jobs that build, and so run the build scripts of every package, have a read-only token.
-- Each tarball is unpacked and tested on a clean machine that did not build it: a newer Ubuntu, an older macOS, and a different path.
+- Each tarball is unpacked and tested on a clean machine that did not build it: a newer Ubuntu, a newer macOS, and a different path.
 - Only the last job can sign and publish. No release is uploaded by hand.
 - Releases are immutable: a published tag and its files cannot be changed. A fault is fixed by a new revision.
 - `main` takes changes through pull requests only.

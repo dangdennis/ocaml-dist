@@ -68,7 +68,7 @@ jobs:
           if-no-files-found: error
 
   # A clean machine with only a C compiler, and not the one that built: a newer Ubuntu and
-  # an older macOS. The tarballs are unpacked to a path that the build never saw.
+  # a newer macOS. The tarballs are unpacked to a path that the build never saw.
   verify:
     needs: build
     strategy:
@@ -82,7 +82,7 @@ jobs:
             runner: ubuntu-24.04-arm
             container: ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
           - platform: macos-arm64
-            runner: macos-14
+            runner: macos-26
             container: ""
     name: verify ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}

@@ -50,8 +50,24 @@ def pack(root, top, out, epoch, before):
     with open(out, "wb") as raw:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped:
             with tarfile.open(fileobj=zipped, mode="w", format=tarfile.PAX_FORMAT) as tar:
-                for path in sorted(files(root)):
+                # Every directory, so that an empty one such as lib/stublibs is unpacked too.
+                # The tarball of new files leaves them out: its directories exist already.
+                entries = set(files(root))
+                if before is None:
+                    for directory, _, _ in os.walk(root):
+                        relative = os.path.relpath(directory, root)
+                        if relative != "." and relative.split(os.sep)[0] not in SKIP:
+                            entries.add(relative)
+                for path in sorted(entries):
                     full = os.path.join(root, path)
+                    if os.path.isdir(full) and not os.path.islink(full):
+                        info = tarfile.TarInfo(top + "/" + path)
+                        info.type = tarfile.DIRTYPE
+                        info.mode = 0o755
+                        info.uname = info.gname = "root"
+                        info.mtime = epoch
+                        tar.addfile(info)
+                        continue
                     if before is not None and before.get(path) == fingerprint(full):
                         continue
                     info = tar.gettarinfo(full, arcname=top + "/" + path)

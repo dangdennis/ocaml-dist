@@ -33,8 +33,10 @@ dune exec ./bin/main.exe >out.txt
 cat out.txt
 grep "OCaml $OCAML_VERSION, str true, time true" out.txt >/dev/null
 dune test --force
-echo 'print_endline "toplevel ok";;' >top.ml
-ocaml top.ml >top.txt
+# The script for the toplevels is outside the dune project, which formats its own files.
+top="$(mktemp -d)/top.ml"
+echo 'print_endline "toplevel ok";;' >"$top"
+ocaml "$top" >top.txt
 grep "toplevel ok" top.txt >/dev/null
 ocamlfind ocamlopt -package str,unix -linkpkg bin/main.ml -o direct.exe
 ./direct.exe >/dev/null
@@ -45,7 +47,7 @@ ocamlfind ocamlc -package str,unix -linkpkg bin/main.ml -o direct.byte
 if [ "${1:-}" = "--tools" ]; then
   echo "version = $(ocamlformat --version)" >.ocamlformat
   dune build @fmt
-  utop top.ml >utop.txt
+  utop "$top" >utop.txt
   grep "toplevel ok" utop.txt >/dev/null
   ocamllsp --version
   odoc --version
