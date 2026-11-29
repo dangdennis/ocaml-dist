@@ -67,6 +67,8 @@ if [ -n "$tag" ]; then
 fi
 
 mkdir -p "$prefix"
+# An absolute path, because the launchers and the messages below name it.
+prefix="$(cd "$prefix" && pwd)"
 # Every tarball unpacks to ocaml-<version>/, and its name starts with that version.
 name="$(basename "${tarballs[0]}")"
 name="${name#ocaml-tools-}"
@@ -84,6 +86,7 @@ done
 
 if [ -n "$link" ]; then
   mkdir -p "$link"
+  link="$(cd "$link" && pwd)"
   for tool in "$root"/bin/*; do
     case "$tool" in *.bin) continue ;; esac
     launcher="$link/$(basename "$tool")"
